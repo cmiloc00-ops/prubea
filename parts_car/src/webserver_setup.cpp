@@ -12,9 +12,8 @@ AsyncWebServer server(80);
 
 String currentMode = "manual";
 bool controlEnabled = false;
-// Evita cambios rápidos de preset de velocidad
 static unsigned long lastSpeedChange = 0;
-static const unsigned long SPEED_CHANGE_MIN_MS = 750; // ms
+static const unsigned long SPEED_CHANGE_MIN_MS = 750;
 
 // --- Sirve archivos desde SPIFFS ---
 void handleFileRequest(AsyncWebServerRequest *request) {
@@ -38,11 +37,10 @@ void handleSensorData(AsyncWebServerRequest *request) {
   long left  = medirDistanciaLeft();
   long right = medirDistanciaRight();
 
-  String json = "{";
-  json += "\"front\":" + String(front) + ",";
-  json += "\"left\":" + String(left) + ",";
-  json += "\"right\":" + String(right);
-  json += "}";
+  char json[128];
+  snprintf(json, sizeof(json),
+    "{\"front\":%ld,\"left\":%ld,\"right\":%ld}",
+    front, left, right);
 
   request->send(200, "application/json", json);
 }
@@ -65,9 +63,8 @@ void setupWebServer() {
   // --- Lectura MQ135 (gas) ---
   server.on("/mq135", HTTP_GET, [](AsyncWebServerRequest *request) {
     int valor = leerMQ135();
-    String json = "{";
-    json += "\"mq135\":" + String(valor);
-    json += "}";
+    char json[64];
+    snprintf(json, sizeof(json), "{\"mq135\":%d}", valor);
     request->send(200, "application/json", json);
   });
 
@@ -81,7 +78,7 @@ void setupWebServer() {
     if (request->hasParam("state")) {
       String state = request->getParam("state")->value();
       controlEnabled = (state == "on");
-      detenerMotores(); // seguridad siempre
+      detenerMotores();
       setVelocidad(0);
       request->send(200, "text/plain", controlEnabled ? "on" : "off");
     } else {
@@ -131,22 +128,23 @@ void setupWebServer() {
     request->send(200, "text/plain", "stopped");
   });
 
-  // --- Velocidad actual ---
+  // --- Velocidad actual MANUAL ---
   server.on("/getVelocidad", HTTP_GET, [](AsyncWebServerRequest *request) {
-    String json = "{\"velocidad\":" + String(getVelocidad()) + "}";
+    char json[64];
+    snprintf(json, sizeof(json), "{\"velocidad\":%d}", getVelocidad());
     request->send(200, "application/json", json);
   });
 
   // --- Obtener velocidades (manual y autonoma) ---
   server.on("/getSpeeds", HTTP_GET, [](AsyncWebServerRequest *request) {
-    String json = "{";
-    json += "\"manual\":" + String(getVelocidad()) + ",";
-    json += "\"autonomo\":" + String(getVelocidadAutonoma());
-    json += "}";
+    char json[128];
+    snprintf(json, sizeof(json),
+      "{\"manual\":%d,\"autonomo\":%d,\"autonomo_max\":%d}",
+      getVelocidad(), getVelocidadAutonoma(), getVelocidadMaximaAutonoma());
     request->send(200, "application/json", json);
   });
 
-  // --- Actualizar velocidad ---
+  // --- Actualizar velocidad MANUAL ---
   server.on("/setVelocidad", HTTP_GET, [](AsyncWebServerRequest *request) {
     if (request->hasParam("valor")) {
       int valor = request->getParam("valor")->value().toInt();
@@ -157,7 +155,7 @@ void setupWebServer() {
     }
   });
 
-  // --- Establecer preset de velocidad (1..3) para manual o autonomo
+  // --- Establecer preset de velocidad (1..3) para MANUAL ---
   server.on("/setSpeedLevel", HTTP_GET, [](AsyncWebServerRequest *request) {
     if (!request->hasParam("mode") || !request->hasParam("level")) {
       request->send(400, "text/plain", "Falta parámetro 'mode' o 'level'");
@@ -192,8 +190,8 @@ void setupWebServer() {
     }
 
     String mode = request->getParam("mode")->value();
-    detenerMotores();           // seguridad: siempre detiene
-    detenerModoAutonomo();      // apaga flag de autónomo
+    detenerMotores();
+    detenerModoAutonomo();
 
     if (mode == "autonomo") {
       currentMode = "autonomo";
@@ -204,7 +202,6 @@ void setupWebServer() {
       controlEnabled = true;
       Serial.println("🕹️ Modo MANUAL activado");
     }
-    // seguridad adicional: detener motores y limpiar velocidad cuando se cambia modo
     detenerMotores();
     setVelocidad(0);
 
@@ -218,19 +215,19 @@ void setupWebServer() {
       return;
     }
 
-    iniciarModoAutonomo(); // activa flag y lógica interna
+    iniciarModoAutonomo();
     Serial.println("🚗 Iniciando modo autónomo...");
     request->send(200, "text/plain", "autonomo iniciado");
   });
 
   // --- Detener modo autónomo ---
   server.on("/stopAutonomo", HTTP_GET, [](AsyncWebServerRequest *request) {
-    detenerModoAutonomo();  // detiene flag y motores
+    detenerModoAutonomo();
     Serial.println("🛑 Modo autónomo detenido");
     request->send(200, "text/plain", "autonomo detenido");
   });
 
-  // --- Parada de emergencia: detiene y desactiva todo control ---
+  // --- Parada de emergencia ---
   server.on("/emergencyStop", HTTP_GET, [](AsyncWebServerRequest *request) {
     detenerModoAutonomo();
     detenerMotores();
@@ -251,81 +248,131 @@ void setupWebServer() {
     handleFileRequest(request);
   });
 
+  // ========== RUTAS NUEVAS PARA VELOCIDAD ADAPTATIVA ==========
 
-
-    // --- Ruta de depuración: muestra el estado del modo autónomo ---
+  // --- Ruta de depuración: muestra el estado del modo autónomo ---
   server.on("/debugAutono", HTTP_GET, [](AsyncWebServerRequest *request) {
-    // Extiende el debug con información del modo autónomo (si está disponible)
     String info = getAutonomoDebug();
-    String json = "{";
-    json += "\"modoAutonomoActivo\":" + String(estaAutonomoActivo() ? "1" : "0") + ",";
-    json += "\"currentMode\":\"" + currentMode + "\",";
-    json += "\"autonomo\":" + info;
-    json += "}";
-    request->send(200, "application/json", json);
+    request->send(200, "application/json", info);
   });
 
-    // === 🔹 Ajustar velocidad del modo autónomo desde la web ===
-  server.on("/set_velocidad_auto", HTTP_GET, [](AsyncWebServerRequest *request) {
-    if (!request->hasParam("valor")) {
-      request->send(400, "application/json", "{\"error\":\"Falta parámetro 'valor'\"}");
+  // === 🎚️ ESTABLECER PRESET DE VELOCIDAD MÁXIMA DEL AUTÓNOMO ===
+  // Establece el LÍMITE MÁXIMO que el robot NO puede superar
+  server.on("/setPresetAutonomo", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (!request->hasParam("nivel")) {
+      request->send(400, "application/json", "{\"error\":\"Falta parámetro 'nivel' (1,2,3)\"}");
       return;
     }
 
-    int nuevoValor = request->getParam("valor")->value().toInt();
+    int nivel = request->getParam("nivel")->value().toInt();
+    
+    if (nivel < 1 || nivel > 3) {
+      request->send(400, "application/json", "{\"error\":\"Nivel debe ser 1, 2 o 3\"}");
+      return;
+    }
 
-    // ✅ Envía el porcentaje al modo autónomo
-    setVelocidadAutonoma(nuevoValor);  
-    Serial.printf("🚀 Nueva velocidad autónoma: %d%%\n", nuevoValor);
-
-    String respuesta = "{\"velocidadAutonoma\":" + String(getVelocidadAutonoma()) + "}";
-    request->send(200, "application/json", respuesta);
+    setPresetVelocidadAutonoma(nivel);
+    
+    char response[128];
+    snprintf(response, sizeof(response),
+      "{\"preset\":%d,\"velocidad_maxima\":%d,\"mensaje\":\"Límite máximo establecido\"}",
+      nivel, getVelocidadMaximaAutonoma());
+    
+    request->send(200, "application/json", response);
   });
 
+  // === 🎚️ ESTABLECER VELOCIDAD ACTUAL (respetando límite del preset) ===
+  // La velocidad NO puede superar el límite del preset, pero puede reducirse por obstáculos
+  server.on("/setVelocidadAutonomo", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (!request->hasParam("valor")) {
+      request->send(400, "application/json", "{\"error\":\"Falta parámetro 'valor' (0-100)\"}");
+      return;
+    }
 
+    int valor = request->getParam("valor")->value().toInt();
+    valor = constrain(valor, 0, 100);
 
+    setVelocidadAutonoma(valor);
 
-    // === 🔹 Ruta para activar o desactivar el modo real (MQ135) ===
+    char response[128];
+    snprintf(response, sizeof(response),
+      "{\"velocidad_solicitada\":%d,\"velocidad_actual\":%d,\"velocidad_maxima\":%d}",
+      valor, getVelocidadAutonoma(), getVelocidadMaximaAutonoma());
+
+    request->send(200, "application/json", response);
+  });
+
+  // === 📊 OBTENER INFORMACIÓN DE VELOCIDADES AUTÓNOMAS ===
+  server.on("/getVelocidadesAutonomo", HTTP_GET, [](AsyncWebServerRequest *request) {
+    char response[256];
+    snprintf(response, sizeof(response),
+      "{\"velocidad_actual\":%d,\"velocidad_maxima_preset\":%d,\"presets\":[30,50,80],"
+      "\"explicacion\":\"El robot puede reducir por obstáculos pero NO supera el límite máximo\"}",
+      getVelocidadAutonoma(), getVelocidadMaximaAutonoma());
+
+    request->send(200, "application/json", response);
+  });
+
+  // === 🎚️ CAMBIO RÁPIDO ENTRE PRESETS (1=Baja, 2=Media, 3=Alta) ===
+  server.on("/quickPreset", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (!request->hasParam("p")) {
+      request->send(400, "text/plain", "Falta parámetro 'p' (1,2,3)");
+      return;
+    }
+
+    int preset = request->getParam("p")->value().toInt();
+    setPresetVelocidadAutonoma(preset);
+
+    const char* nombres[] = {"BAJA", "MEDIA", "ALTA"};
+    const int valores[] = {30, 50, 80};
+    
+    char response[128];
+    snprintf(response, sizeof(response),
+      "{\"preset\":\"%s\",\"velocidad\":%d}",
+      nombres[preset-1], valores[preset-1]);
+
+    request->send(200, "application/json", response);
+  });
+
+  // --- Ruta para activar o desactivar el modo real (MQ135) ---
   server.on("/setRealMode", HTTP_GET, [](AsyncWebServerRequest *request){
-      if (request->hasParam("active")) {
-          String value = request->getParam("active")->value();
-          if (value == "1") {
-              modoReal = true;
-              Serial.println("✅ Modo REAL activado: MQ135 ON");
-          } else {
-              modoReal = false;
-              Serial.println("🧪 Modo SIMULACIÓN activado: MQ135 OFF");
-          }
-          request->send(200, "text/plain", "OK");
+    if (request->hasParam("active")) {
+      String value = request->getParam("active")->value();
+      if (value == "1") {
+        modoReal = true;
+        Serial.println("✅ Modo REAL activado: MQ135 ON");
       } else {
-          request->send(400, "text/plain", "Falta parámetro 'active'");
+        modoReal = false;
+        Serial.println("🧪 Modo SIMULACIÓN activado: MQ135 OFF");
       }
+      request->send(200, "text/plain", "OK");
+    } else {
+      request->send(400, "text/plain", "Falta parámetro 'active'");
+    }
   });
 
-  
+  // --- Ruta para encender o apagar el ventilador ---
+  server.on("/ventilador", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (!request->hasParam("state")) {
+      request->send(400, "text/plain", "Falta parametro 'state'");
+      return;
+    }
 
-  // 🌀 Ruta para encender o apagar el ventilador manualmente desde la web
-server.on("/ventilador", HTTP_GET, [](AsyncWebServerRequest *request) {
-  if (!request->hasParam("state")) {
-    request->send(400, "text/plain", "Falta parametro 'state'");
-    return;
-  }
+    String estado = request->getParam("state")->value();
+    estado.toLowerCase();
 
-  String estado = request->getParam("state")->value();
-  estado.toLowerCase();
-
-  if (estado == "on") {
-    encenderVentilador();
-    request->send(200, "text/plain", "Ventilador encendido");
-  } 
-  else if (estado == "off") {
-    apagarVentilador();
-    request->send(200, "text/plain", "Ventilador apagado");
-  } 
-  else {
-    request->send(400, "text/plain", "Valor invalido (use on/off)");
-  }
-});
+    if (estado == "on") {
+      encenderVentilador();
+      request->send(200, "text/plain", "Ventilador encendido");
+    } 
+    else if (estado == "off") {
+      apagarVentilador();
+      request->send(200, "text/plain", "Ventilador apagado");
+    } 
+    else {
+      request->send(400, "text/plain", "Valor invalido (use on/off)");
+    }
+  });
 
   server.begin();
   Serial.println("🌐 Servidor web iniciado en puerto 80");
