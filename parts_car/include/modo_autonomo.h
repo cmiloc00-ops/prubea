@@ -8,17 +8,19 @@
 #define MODE_AUTO   1
 
 // --- Variable global ---
-extern bool modoAutonomoActivo;  // visible desde otros archivos
+extern bool modoAutonomoActivo;
 
 // --- Funciones principales ---
 void ejecutarModoAutonomo(int modoActual);
 void iniciarModoAutonomo();
 void detenerModoAutonomo();
-bool estaAutonomoActivo();  // ✅ faltaba esta
+bool estaAutonomoActivo();
 
 // --- Control de velocidad del modo autónomo ---
-void setVelocidadAutonoma(int porcentaje);  // ✅ faltaba esta
-int getVelocidadAutonoma();                 // ✅ faltaba esta
+void setPresetVelocidadAutonoma(int preset);  // Establecer límite máximo (1=30%, 2=50%, 3=80%)
+void setVelocidadAutonoma(int porcentaje);    // Establecer velocidad actual (respeta límite)
+int getVelocidadAutonoma();                   // Obtener velocidad actual
+int getVelocidadMaximaAutonoma();             // Obtener velocidad máxima del preset
 
 // --- Estado / depuración ---
 String getAutonomoDebug();
